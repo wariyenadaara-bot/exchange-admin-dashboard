@@ -1,0 +1,19 @@
+{
+  "name": "exchange-admin-dashboard",
+  "version": "1.0.0",
+  "description": "Wallet / exchange app (EVC Plus, Sahal, Zaad, betting accounts) with an admin dashboard",
+  "main": "server/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node --no-warnings server/index.js",
+    "dev": "node --no-warnings --watch server/index.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "express": "^4.22.3"
+  }
+}
