@@ -145,3 +145,8 @@ input, select, textarea { font: inherit; }
 
 @keyframes up { from { transform: translate(-50%, 100%); } to { transform: translate(-50%, 0); } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+.spinner { width: 34px; height: 34px; border-radius: 50%; border: 4px solid var(--brand-soft); border-top-color: var(--brand); margin: 4px auto 10px; animation: spin 1s linear infinite; }
+.okmark { width: 54px; height: 54px; border-radius: 50%; background: var(--green); color: #fff; font-size: 30px; font-weight: 800; display: grid; place-items: center; margin: 0 auto 10px; animation: fade .3s; }
+.okmark.bad { background: var(--red); }
+@keyframes spin { to { transform: rotate(360deg); } }

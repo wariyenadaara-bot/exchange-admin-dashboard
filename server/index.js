@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { open, getSettings, tx, toUnits, toDollars } = require('./db');
+const sms = require('./sms');
 
 // ---------- helpers ----------
 class HttpError extends Error {
@@ -43,6 +44,7 @@ function publicMethod(m) {
     account_label: m.account_label, deposit_fee_pct: m.deposit_fee_pct, withdraw_fee_pct: m.withdraw_fee_pct,
     min_amount: toDollars(m.min_amount), max_amount: toDollars(m.max_amount),
     deposit_enabled: !!m.deposit_enabled, withdraw_enabled: !!m.withdraw_enabled, sort: m.sort,
+    sms_keywords: m.sms_keywords, ussd_template: m.ussd_template, auto: !!m.sms_keywords,
   };
 }
 function publicTx(t) {
@@ -69,7 +71,10 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
   const db = open(dbFile);
   const app = express();
   app.disable('x-powered-by');
+  // Behind a reverse proxy (nginx, Render, Railway…) set TRUST_PROXY=1 so client IPs are read correctly.
+  app.set('trust proxy', process.env.TRUST_PROXY ? 1 : 'loopback');
   app.use(express.json({ limit: '50kb' }));
+  app.use(express.urlencoded({ extended: false, limit: '50kb' }));
 
   // Ensure there is an admin account.
   const adminCount = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get().n;
@@ -97,12 +102,132 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     db.prepare('INSERT INTO notifications (user_id, title, body) VALUES (?, ?, ?)').run(userId, title, body);
   }
 
+  // Approve or reject a pending transaction. Must run inside tx().
+  function applyDecision(id, action, note, adminId) {
+    const s = getSettings(db);
+    const t = db.prepare("SELECT * FROM transactions WHERE id = ? AND status = 'pending'").get(id);
+    if (!t) fail(409, 'Codsigan horay ayaa loo xaliyay ama ma jiro.');
+    const status = action === 'approve' ? 'completed' : 'rejected';
+    db.prepare("UPDATE transactions SET status = ?, note = ?, processed_by = ?, processed_at = datetime('now') WHERE id = ?")
+      .run(status, note, adminId, t.id);
+    if (t.type === 'deposit' && action === 'approve') {
+      const pts = Math.floor(toDollars(t.amount) * Number(s.points_per_dollar));
+      db.prepare('UPDATE users SET balance = balance + ?, points = points + ? WHERE id = ?').run(t.net, pts, t.user_id);
+      const u = db.prepare('SELECT * FROM users WHERE id = ?').get(t.user_id);
+      if (u.referred_by && !u.referral_paid) {
+        db.prepare('UPDATE users SET referral_paid = 1 WHERE id = ?').run(u.id);
+        db.prepare('UPDATE users SET points = points + ? WHERE id = ?').run(Number(s.referral_points), u.referred_by);
+        notify(u.referred_by, 'Dhibco cusub!', `Waxaad heshay ${s.referral_points} dhibcood sababtoo ah ${u.name} ayaa isticmaalay promocode-kaaga.`);
+      }
+    }
+    if (t.type === 'withdraw') {
+      if (action === 'approve') {
+        const pts = Math.floor(toDollars(t.amount) * Number(s.points_per_dollar));
+        db.prepare('UPDATE users SET frozen = frozen - ?, points = points + ? WHERE id = ?').run(t.amount, pts, t.user_id);
+      } else {
+        db.prepare('UPDATE users SET frozen = frozen - ?, balance = balance + ? WHERE id = ?').run(t.amount, t.amount, t.user_id);
+      }
+    }
+    const label = t.type === 'deposit' ? 'Dhigasho' : 'La bixid';
+    notify(t.user_id,
+      action === 'approve' ? `${label} waa la dhammeeyay` : `${label} waa la diiday`,
+      `${t.ref} · $${toDollars(action === 'approve' && t.type === 'deposit' ? t.net : t.amount).toFixed(2)}${note ? ' · ' + note : ''}`);
+    return db.prepare(`${TX_SELECT} WHERE t.id = ?`).get(t.id);
+  }
+
+  // ---------- SMS auto-matching ----------
+  // Link an SMS row to a pending deposit and credit it. If the customer sent a
+  // different amount than requested, the deposit is corrected to what arrived.
+  // Must run inside tx().
+  function settleWithSms(smsRow, t, how) {
+    if (smsRow.amount !== t.amount) {
+      const m = db.prepare('SELECT * FROM methods WHERE id = ?').get(t.method_id);
+      const fee = Math.round(smsRow.amount * m.deposit_fee_pct / 100);
+      db.prepare('UPDATE transactions SET amount = ?, fee = ?, net = ? WHERE id = ?').run(smsRow.amount, fee, smsRow.amount - fee, t.id);
+    }
+    if (smsRow.tid) db.prepare('UPDATE transactions SET proof = ? WHERE id = ?').run(smsRow.tid, t.id);
+    db.prepare("UPDATE sms_messages SET status = 'matched', transaction_id = ?, note = ? WHERE id = ?").run(t.id, how, smsRow.id);
+    const note = smsRow.amount !== t.amount ? `Lacagta la helay: $${toDollars(smsRow.amount).toFixed(2)}` : '';
+    return applyDecision(t.id, 'approve', note, null);
+  }
+
+  function windowArg() { return `-${Math.max(1, Number(getSettings(db).sms_match_window_minutes) || 180)} minutes`; }
+
+  // Find the pending deposit an SMS pays for: same method + sender phone, and
+  // the same amount; or the only pending one from that phone.
+  function findDepositFor(smsRow) {
+    if (!smsRow.method_id || !smsRow.phone || !smsRow.amount) return null;
+    const cands = db.prepare(`SELECT * FROM transactions WHERE type = 'deposit' AND status = 'pending' AND method_id = ?
+                              AND created_at >= datetime('now', ?) ORDER BY id`).all(smsRow.method_id, windowArg())
+      .filter((t) => sms.last9(t.account) === smsRow.phone);
+    return cands.find((t) => t.amount === smsRow.amount) || (cands.length === 1 ? cands[0] : null);
+  }
+
+  // The reverse: a customer created the request after sending the money.
+  function findSmsFor(t) {
+    return db.prepare(`SELECT * FROM sms_messages WHERE status = 'unmatched' AND method_id = ? AND phone = ? AND amount = ?
+                       AND received_at >= datetime('now', ?) ORDER BY id LIMIT 1`)
+      .get(t.method_id, sms.last9(t.account), t.amount, windowArg());
+  }
+
+  function ingestSms(sender, body) {
+    const s = getSettings(db);
+    sender = str(sender, 60); body = str(body, 2000);
+    if (!body) fail(400, 'SMS text is empty.');
+    const hash = crypto.createHash('sha256').update(`${sender}\n${body}`).digest('hex');
+    return tx(db, () => {
+      const methods = db.prepare("SELECT * FROM methods WHERE kind = 'mobile' AND sms_keywords != '' ORDER BY sort, id").all();
+      const m = sms.detectMethod(methods, sender, body);
+      const amountD = sms.parseAmount(body);
+      const row = {
+        hash, sender, body, method_id: m ? m.id : null,
+        amount: amountD != null ? toUnits(amountD) : null,
+        phone: sms.parsePhone(body), tid: sms.parseTid(body),
+      };
+      let status = 'unmatched'; let note = '';
+      if (db.prepare('SELECT 1 FROM sms_messages WHERE hash = ?').get(hash)) { status = 'duplicate'; note = 'SMS-kan horay ayaa loo helay'; }
+      else if (row.tid && m && db.prepare("SELECT 1 FROM sms_messages WHERE method_id = ? AND tid = ? AND status != 'duplicate'").get(m.id, row.tid)) { status = 'duplicate'; note = 'TID-kan horay ayaa loo isticmaalay'; }
+      else if (!isIncomingSms(body, s)) { status = 'ignored'; note = 'Ma aha lacag soo gashay'; }
+      else if (!m) note = 'Habka lacagta lama garan';
+      else if (!row.amount) note = 'Lacagta lama akhrin karin';
+      else if (!row.phone) note = 'Lambarka diraha lama akhrin karin';
+      const r = db.prepare(`INSERT INTO sms_messages (hash, sender, body, method_id, amount, phone, tid, status, note)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(hash, sender, body, row.method_id, row.amount, row.phone, row.tid, status, note);
+      const saved = db.prepare('SELECT * FROM sms_messages WHERE id = ?').get(r.lastInsertRowid);
+      let matched = null;
+      if (status === 'unmatched') {
+        const t = findDepositFor(saved);
+        if (t) matched = settleWithSms(saved, t, 'auto');
+        else if (!note) db.prepare('UPDATE sms_messages SET note = ? WHERE id = ?').run('Codsi u dhigma lama helin (wuu sugayaa)', saved.id);
+      }
+      return { sms: publicSms(db.prepare('SELECT * FROM sms_messages WHERE id = ?').get(saved.id)), matched: matched ? publicTx(matched) : null };
+    });
+  }
+  const isIncomingSms = (body, s) => sms.isIncoming(body, s.sms_incoming_words);
+
+  function publicSms(r) {
+    const m = r.method_id ? db.prepare('SELECT name, color, text_color FROM methods WHERE id = ?').get(r.method_id) : null;
+    const t = r.transaction_id ? db.prepare('SELECT t.ref, u.name FROM transactions t JOIN users u ON u.id = t.user_id WHERE t.id = ?').get(r.transaction_id) : null;
+    return { id: r.id, sender: r.sender, body: r.body, method: m, method_id: r.method_id, amount: r.amount == null ? null : toDollars(r.amount),
+      phone: r.phone, tid: r.tid, status: r.status, note: r.note, received_at: r.received_at,
+      transaction: t ? { id: r.transaction_id, ref: t.ref, user: t.name } : null };
+  }
+
+  function agentKeyOk(req) {
+    const given = String(req.get('x-agent-key') || req.query.key || req.body?.key || '');
+    const want = getSettings(db).agent_key;
+    const a = Buffer.from(given); const b = Buffer.from(want);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  function touchAgent() { db.prepare("UPDATE settings SET value = datetime('now') WHERE key = 'agent_last_seen'").run(); }
+
   // Simple in-memory login throttle: 10 attempts / 15 min per phone+ip.
   const attempts = new Map();
-  function throttle(key) {
+  function throttle(key, limit = 10) {
     const now = Date.now();
     const a = (attempts.get(key) || []).filter((t) => now - t < 15 * 60 * 1000);
-    if (a.length >= 10) fail(429, 'Isku day badan. Fadlan sug 15 daqiiqo.');
+    if (a.length >= limit) fail(429, 'Isku day badan. Fadlan sug 15 daqiiqo.');
     a.push(now); attempts.set(key, a);
   }
 
@@ -161,6 +286,26 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     return { token, user: publicUser(u) };
   }));
 
+  // ---------- SMS agent webhook ----------
+  // Works with Android "SMS forwarder" apps: POST JSON or form data with the
+  // sender and the message text; key in X-Agent-Key header, ?key= or body.key.
+  app.all('/api/sms/ping', wrap((req) => {
+    throttle(`agent|${req.ip}`, 120);
+    if (!agentKeyOk(req)) fail(401, 'Invalid agent key');
+    touchAgent();
+    return { ok: true };
+  }));
+  app.post('/api/sms/incoming', wrap((req) => {
+    throttle(`agent|${req.ip}`, 300);
+    if (!agentKeyOk(req)) fail(401, 'Invalid agent key');
+    touchAgent();
+    const b = req.body || {};
+    const sender = b.from ?? b.sender ?? b.phone ?? b.address ?? b.number ?? '';
+    const body = b.text ?? b.message ?? b.body ?? b.msg ?? b.content ?? b.sms ?? '';
+    const out = ingestSms(sender, body);
+    return { ok: true, status: out.sms.status, matched: out.matched ? out.matched.ref : null };
+  }));
+
   // ---------- user ----------
   const api = express.Router();
   api.use(auth);
@@ -211,7 +356,9 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     const account = str(req.body.account, 60);
     if (!account) fail(400, `${m.account_label} geli.`);
     const proof = str(req.body.proof, 120);
-    if (type === 'deposit' && !proof) fail(400, 'Geli ID-ga macaamilka ama code-ka.');
+    // Mobile money deposits are confirmed automatically by the SMS agent, so
+    // the transaction id is optional there. Betting deposits need the code.
+    if (type === 'deposit' && !proof && !(m.kind === 'mobile' && m.sms_keywords)) fail(400, 'Geli ID-ga macaamilka ama code-ka.');
     const pct = type === 'deposit' ? m.deposit_fee_pct : m.withdraw_fee_pct;
     const fee = Math.round(amount * pct / 100);
     const net = amount - fee;
@@ -223,16 +370,28 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
           .run(amount, amount, req.user.id, amount);
         if (r.changes === 0) fail(400, 'Lacag kugu filan ma haysid.');
       }
-      if (type === 'deposit' && db.prepare("SELECT 1 FROM transactions WHERE method_id = ? AND proof = ? AND type = 'deposit' AND status != 'rejected'").get(m.id, proof)) {
+      if (type === 'deposit' && proof && db.prepare("SELECT 1 FROM transactions WHERE method_id = ? AND proof = ? AND type = 'deposit' AND status != 'rejected'").get(m.id, proof)) {
         fail(409, 'ID-gan macaamilka horay ayaa loo isticmaalay.');
       }
       const r = db.prepare(`INSERT INTO transactions (ref, user_id, type, method_id, amount, fee, net, account, proof)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(makeRef(type), req.user.id, type, m.id, amount, fee, net, account, proof);
-      return db.prepare(`${TX_SELECT} WHERE t.id = ?`).get(r.lastInsertRowid);
+      const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(r.lastInsertRowid);
+      // Money may already have arrived before the request was made.
+      if (type === 'deposit' && m.kind === 'mobile') {
+        const early = findSmsFor(t);
+        if (early) settleWithSms(early, t, 'auto (SMS-ku wuu horreeyay)');
+      }
+      return db.prepare(`${TX_SELECT} WHERE t.id = ?`).get(t.id);
     });
     const p = publicTx(created); delete p.user;
     return p;
+  }));
+
+  api.get('/transactions/:id', wrap((req) => {
+    const t = db.prepare(`${TX_SELECT} WHERE t.id = ? AND t.user_id = ?`).get(Number(req.params.id), req.user.id);
+    if (!t) fail(404, 'Lama helin.');
+    const p = publicTx(t); delete p.user; return p;
   }));
 
   api.post('/points/redeem', wrap((req) => {
@@ -274,6 +433,9 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
       users: one("SELECT COUNT(*) AS n FROM users WHERE role = 'user'").n,
       users_today: one(`SELECT COUNT(*) AS n FROM users WHERE role = 'user' AND ${today}`).n,
       pending: one("SELECT COUNT(*) AS n FROM transactions WHERE status = 'pending'").n,
+      agent_last_seen: getSettings(db).agent_last_seen || null,
+      sms_unmatched: one("SELECT COUNT(*) AS n FROM sms_messages WHERE status = 'unmatched' AND received_at >= datetime('now','-1 day')").n,
+      auto_today: one("SELECT COUNT(*) AS n FROM sms_messages WHERE status = 'matched' AND date(received_at) = date('now')").n,
       total_balance: toDollars(one("SELECT COALESCE(SUM(balance),0) AS s FROM users WHERE role='user'").s),
       total_frozen: toDollars(one("SELECT COALESCE(SUM(frozen),0) AS s FROM users WHERE role='user'").s),
       deposits_today: toDollars(one(`SELECT COALESCE(SUM(amount),0) AS s FROM transactions WHERE type='deposit' AND status='completed' AND date(processed_at)=date('now')`).s),
@@ -306,38 +468,7 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     const { action } = req.params;
     if (!['approve', 'reject'].includes(action)) fail(404, 'Not found');
     const note = str(req.body.note, 200);
-    const s = getSettings(db);
-    const t = tx(db, () => {
-      const t = db.prepare("SELECT * FROM transactions WHERE id = ? AND status = 'pending'").get(Number(req.params.id));
-      if (!t) fail(409, 'Codsigan horay ayaa loo xaliyay ama ma jiro.');
-      const status = action === 'approve' ? 'completed' : 'rejected';
-      db.prepare("UPDATE transactions SET status = ?, note = ?, processed_by = ?, processed_at = datetime('now') WHERE id = ?")
-        .run(status, note, req.user.id, t.id);
-      if (t.type === 'deposit' && action === 'approve') {
-        const pts = Math.floor(toDollars(t.amount) * Number(s.points_per_dollar));
-        db.prepare('UPDATE users SET balance = balance + ?, points = points + ? WHERE id = ?').run(t.net, pts, t.user_id);
-        // Referral reward on first completed deposit.
-        const u = db.prepare('SELECT * FROM users WHERE id = ?').get(t.user_id);
-        if (u.referred_by && !u.referral_paid) {
-          db.prepare('UPDATE users SET referral_paid = 1 WHERE id = ?').run(u.id);
-          db.prepare('UPDATE users SET points = points + ? WHERE id = ?').run(Number(s.referral_points), u.referred_by);
-          notify(u.referred_by, 'Dhibco cusub!', `Waxaad heshay ${s.referral_points} dhibcood sababtoo ah ${u.name} ayaa isticmaalay promocode-kaaga.`);
-        }
-      }
-      if (t.type === 'withdraw') {
-        if (action === 'approve') {
-          const pts = Math.floor(toDollars(t.amount) * Number(s.points_per_dollar));
-          db.prepare('UPDATE users SET frozen = frozen - ?, points = points + ? WHERE id = ?').run(t.amount, pts, t.user_id);
-        } else {
-          db.prepare('UPDATE users SET frozen = frozen - ?, balance = balance + ? WHERE id = ?').run(t.amount, t.amount, t.user_id);
-        }
-      }
-      const label = t.type === 'deposit' ? 'Dhigasho' : 'La bixid';
-      notify(t.user_id,
-        action === 'approve' ? `${label} waa la dhammeeyay` : `${label} waa la diiday`,
-        `${t.ref} · $${toDollars(t.amount).toFixed(2)}${note ? ' · ' + note : ''}`);
-      return db.prepare(`${TX_SELECT} WHERE t.id = ?`).get(t.id);
-    });
+    const t = tx(db, () => applyDecision(Number(req.params.id), action, note, req.user.id));
     return publicTx(t);
   }));
 
@@ -392,6 +523,7 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     withdraw_fee_pct: (v) => Math.max(0, Math.min(50, Number(v) || 0)),
     min_amount: (v) => toUnits(Math.max(0, Number(v) || 0)), max_amount: (v) => toUnits(Math.max(0, Number(v) || 0)),
     deposit_enabled: (v) => (v ? 1 : 0), withdraw_enabled: (v) => (v ? 1 : 0), sort: (v) => Number(v) || 0,
+    sms_keywords: (v) => str(v, 200), ussd_template: (v) => str(v, 60),
   };
   function methodValues(body) {
     const out = {};
@@ -431,8 +563,39 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
   admin.patch('/settings', wrap((req) => {
     const s = getSettings(db);
     const put = db.prepare('UPDATE settings SET value = ? WHERE key = ?');
-    for (const [k, v] of Object.entries(req.body || {})) if (k in s) put.run(str(v, 500), k);
+    for (const [k, v] of Object.entries(req.body || {})) if (k in s && !k.startsWith('agent_')) put.run(str(v, 500), k);
     return getSettings(db);
+  }));
+
+  admin.get('/agent', wrap((req) => {
+    const s = getSettings(db);
+    return { key: s.agent_key, last_seen: s.agent_last_seen || null, webhook: `${req.protocol}://${req.get('host')}/api/sms/incoming` };
+  }));
+  admin.post('/agent/rotate', wrap(() => {
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'agent_key'").run(crypto.randomBytes(24).toString('hex'));
+    return { key: getSettings(db).agent_key };
+  }));
+  admin.get('/sms', wrap((req) => {
+    const st = req.query.status ? String(req.query.status) : null;
+    return db.prepare(`SELECT * FROM sms_messages ${st ? 'WHERE status = ?' : ''} ORDER BY id DESC LIMIT 300`).all(...(st ? [st] : [])).map(publicSms);
+  }));
+  // Test the parser without a phone: same path as a real SMS.
+  admin.post('/sms/simulate', wrap((req) => ingestSms(req.body.sender, req.body.body)));
+  // Manually link an unmatched SMS to a pending deposit.
+  admin.post('/sms/:id/match', wrap((req) => {
+    const t = tx(db, () => {
+      const row = db.prepare("SELECT * FROM sms_messages WHERE id = ? AND status IN ('unmatched','ignored')").get(Number(req.params.id));
+      if (!row) fail(409, 'SMS-kan horay ayaa loo isticmaalay.');
+      if (!row.amount) fail(400, 'SMS-kan lacag kuma jirto.');
+      const d = db.prepare("SELECT * FROM transactions WHERE id = ? AND type = 'deposit' AND status = 'pending'").get(Number(req.body.transaction_id));
+      if (!d) fail(400, 'Codsiga dhigashada lama helin.');
+      return settleWithSms(row, d, `gacan · ${req.user.name}`);
+    });
+    return publicTx(t);
+  }));
+  admin.post('/sms/:id/ignore', wrap((req) => {
+    db.prepare("UPDATE sms_messages SET status = 'ignored', note = ? WHERE id = ? AND status = 'unmatched'").run(`la iska dhaafay · ${req.user.name}`, Number(req.params.id));
+    return { ok: true };
   }));
 
   api.use('/admin', admin);

@@ -231,14 +231,16 @@
     const isDep = type === 'deposit';
     const fee = isDep ? m.deposit_fee_pct : m.withdraw_fee_pct;
     openSheet(`${TYPE[type]} · ${esc(m.name)}`, `
-      ${isDep ? `<div class="paybox"><small style="color:var(--muted);font-weight:700">U DIR LACAGTA:</small>
+      ${isDep && m.auto ? `<div class="paybox"><small style="color:var(--green);font-weight:800">⚡ SI TOOS AH</small>
+          <p style="margin-top:4px">1. Geli lacagta iyo lambarka aad ka dirayso, kadib gudbi.<br>2. Lacagta u dir lambarkayaga.<br>3. Isla markiiba ayaa laguugu shubayaa — sug daqiiqad.</p></div>`
+      : isDep ? `<div class="paybox"><small style="color:var(--muted);font-weight:700">U DIR LACAGTA:</small>
           <div class="num"><span>${esc(m.account_number || '— (admin-ka ha geliyo)')}</span>${m.account_number ? `<button class="x" id="cp" aria-label="Koobiyee">${ICON.copy}</button>` : ''}</div>
           <p>${esc(m.instructions)}</p></div>`
         : `<div class="paybox"><small style="color:var(--muted);font-weight:700">LACAGTA KUU TAALO</small><div class="num">${money(state.me.balance, 4)}</div><p>${esc(m.instructions)}</p></div>`}
       <form id="txf">
         <label class="field"><span>Lacagta ($)</span><input name="amount" type="number" inputmode="decimal" step="0.01" min="${m.min_amount}" max="${m.max_amount}" required placeholder="${m.min_amount} – ${m.max_amount}"></label>
         <label class="field"><span>${esc(m.account_label)}</span><input name="account" required ${m.kind === 'mobile' ? `inputmode="tel" value="${esc(state.me.phone)}"` : ''}></label>
-        ${isDep ? `<label class="field"><span>${m.kind === 'mobile' ? 'ID-ga macaamilka (SMS-ka)' : 'Withdraw code-ka'}</span><input name="proof" required></label>` : ''}
+        ${isDep && !m.auto ? `<label class="field"><span>${m.kind === 'mobile' ? 'ID-ga macaamilka (SMS-ka)' : 'Withdraw code-ka'}</span><input name="proof" required></label>` : ''}
         <div class="summary"><span>Khidmad (${fee}%)</span><b id="s-fee">$0.00</b><span>${isDep ? 'Waxaa lagugu shubayaa' : 'Waxaad helaysaa'}</span><b id="s-net">$0.00</b></div>
         <p class="err" id="tx-err"></p>
         <button class="btn" type="submit">Gudbi codsiga</button>
@@ -255,10 +257,57 @@
         try {
           const body = { ...Object.fromEntries(new FormData(f)), type, method_id: m.id };
           const t = await api('/transactions', { method: 'POST', body });
-          await loadAll(); render(); sheetTx(t, true);
+          await loadAll(); render();
+          if (isDep && m.auto && t.status === 'pending') sheetSendMoney(t, m); else sheetTx(t, true);
         } catch (err) { s.querySelector('#tx-err').textContent = err.message; btn.disabled = false; }
       };
     });
+  }
+
+  // ---------- auto deposit: tell the customer where to send, then wait for the SMS agent ----------
+  let watchT;
+  function ussdLink(m, amount) {
+    if (!m.ussd_template || !m.account_number) return '';
+    const amt = Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
+    const code = m.ussd_template.replace('{number}', m.account_number.replace(/\D/g, '')).replace('{amount}', amt);
+    return `tel:${code.replace(/#/g, '%23')}`;
+  }
+  function sheetSendMoney(t, m) {
+    const ussd = ussdLink(m, t.amount);
+    openSheet(`Dir lacagta · ${esc(m.name)}`, `
+      <div class="paybox" style="text-align:center">
+        <small style="color:var(--muted);font-weight:700">U DIR</small>
+        <div style="font-size:38px;font-weight:800;color:var(--brand);margin:4px 0">${money(t.amount)}</div>
+        <small style="color:var(--muted);font-weight:700">LAMBARKA</small>
+        <div class="num" style="justify-content:center;gap:10px"><span>${esc(m.account_number || '—')}</span>${m.account_number ? `<button class="x" id="cpn" aria-label="Koobiyee">${ICON.copy}</button>` : ''}</div>
+        <p>Ka dir lambarka <b>${esc(t.account)}</b>. Haddii aad lambar kale ka dirto si toos ah looma aqoonsan karo.</p>
+      </div>
+      ${ussd ? `<a class="btn" href="${esc(ussd)}" style="text-decoration:none;margin-bottom:12px">📞 Dir hadda (${esc(m.name)})</a>` : ''}
+      <div class="paybox" id="wait" style="text-align:center">
+        <div class="spinner"></div>
+        <b>Waxaan sugeynaa lacagtaada…</b>
+        <p>Marka aan helno, si toos ah ayaa laguugu shubayaa. Waxaad xiri kartaa boggan — ogeysiis ayaad heli doontaa.</p>
+        <small class="mono" style="color:var(--muted)">${esc(t.ref)}</small>
+      </div>`, (s) => {
+      const c = s.querySelector('#cpn'); if (c) c.onclick = () => copy(m.account_number);
+      watchTx(t.id);
+    });
+  }
+  function watchTx(id) {
+    clearInterval(watchT);
+    watchT = setInterval(async () => {
+      const w = $('#wait');
+      if (!w || $('#sheet').hidden) return clearInterval(watchT);
+      try {
+        const t = await api(`/transactions/${id}`);
+        if (t.status === 'pending') return;
+        clearInterval(watchT);
+        await loadAll(); render();
+        w.innerHTML = t.status === 'completed'
+          ? `<div class="okmark">✓</div><b>Lacagta waa la helay!</b><p>${money(t.net, 2)} ayaa lagugu shubay. ${t.note ? esc(t.note) : ''}</p>`
+          : `<div class="okmark bad">✕</div><b>Codsiga waa la diiday</b><p>${esc(t.note)}</p>`;
+      } catch { /* keep waiting */ }
+    }, 4000);
   }
 
   function sheetTx(t, fresh = false) {
@@ -275,8 +324,16 @@
         <span>Taariikhda</span><b>${when(t.created_at)}</b>
         ${t.note ? `<span>Fiiro</span><b>${esc(t.note)}</b>` : ''}
       </div></div>
+      ${t.type === 'deposit' && t.status === 'pending' && autoMethod(t) ? '<button class="btn" id="again" style="margin-bottom:10px">Sida loo diro lacagta</button>' : ''}
       <button class="btn ghost" id="cpref">${ICON.copy} Koobiyee Ref</button>`,
-    (s) => { s.querySelector('#cpref').onclick = () => copy(t.ref); });
+    (s) => {
+      s.querySelector('#cpref').onclick = () => copy(t.ref);
+      const a = s.querySelector('#again'); if (a) a.onclick = () => sheetSendMoney(t, autoMethod(t));
+    });
+  }
+  function autoMethod(t) {
+    const m = t.method && state.methods.find((x) => x.code === t.method.code);
+    return m && m.auto ? m : null;
   }
 
   function sheetPoints() {

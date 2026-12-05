@@ -51,7 +51,7 @@
   }
 
   // ---------- shell ----------
-  const TABS = [['dashboard', 'Guudmar'], ['pending', 'Codsiyada'], ['transactions', 'Macaamillada'], ['users', 'Isticmaalayaasha'], ['methods', 'Hababka lacagta'], ['notifications', 'Ogeysiisyada'], ['settings', 'Dejinta']];
+  const TABS = [['dashboard', 'Guudmar'], ['pending', 'Codsiyada'], ['transactions', 'Macaamillada'], ['users', 'Isticmaalayaasha'], ['sms', 'SMS Agent'], ['methods', 'Hababka lacagta'], ['notifications', 'Ogeysiisyada'], ['settings', 'Dejinta']];
   function shell() {
     root.innerHTML = `<div class="layout"><aside>
         <h1><svg width="28" height="28" viewBox="0 0 96 96"><circle cx="48" cy="48" r="30" fill="none" stroke="#fff" stroke-width="10"/><path d="M34 48l10 10 18-20" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg> Admin</h1>
@@ -65,7 +65,7 @@
   function go(tab) {
     state.tab = tab;
     root.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-    ({ dashboard, pending, transactions, users, methods, notifications, settings })[tab]().catch((e) => toast(e.message, true));
+    ({ dashboard, pending, transactions, users, sms: smsTab, methods, notifications, settings })[tab]().catch((e) => toast(e.message, true));
   }
   function setPending(n) {
     state.pending = n; const c = $('#pcnt'); if (!c) return;
@@ -79,6 +79,9 @@
     $('#main').innerHTML = `<h2>Guudmar</h2>
       <div class="cards">
         <div class="card ${s.pending ? 'alert' : ''}"><small>Codsiyo sugaya</small><b>${s.pending}</b></div>
+        <div class="card"><small>SMS Agent</small><b>${agentBadge(s.agent_last_seen)}</b></div>
+        <div class="card"><small>Si toos ah maanta</small><b>${s.auto_today}</b></div>
+        <div class="card ${s.sms_unmatched ? 'alert' : ''}"><small>SMS aan la xirin (24s)</small><b>${s.sms_unmatched}</b></div>
         <div class="card"><small>Dhigasho maanta</small><b>${money(s.deposits_today)}</b></div>
         <div class="card"><small>La bixid maanta</small><b>${money(s.withdraws_today)}</b></div>
         <div class="card"><small>Khidmad maanta</small><b>${money(s.fees_today)}</b></div>
@@ -179,6 +182,75 @@
     bindTx($('#tt'), rows, transactions);
   }
 
+  // ---------- SMS agent ----------
+  function agentBadge(last) {
+    if (!last) return '<span class="tag blocked">Weli ma xirmin</span>';
+    const mins = (Date.now() - new Date(last.replace(' ', 'T') + 'Z')) / 60000;
+    return mins < 15 ? '<span class="tag active">Online</span>' : `<span class="tag pending">${mins < 120 ? Math.round(mins) + ' daq' : when(last)}</span>`;
+  }
+  const SMS_ST = { matched: ['completed', 'La xiray ✓'], unmatched: ['pending', 'Sugaya'], ignored: ['adjust', 'La iska dhaafay'], duplicate: ['rejected', 'Labanlaab'] };
+  async function smsTab() {
+    const [ag, rows] = await Promise.all([api('/admin/agent'), api(`/admin/sms${state.smsSt ? '?status=' + state.smsSt : ''}`)]);
+    const curl = `curl -X POST '${ag.webhook}' -H 'X-Agent-Key: ${ag.key}' -H 'Content-Type: application/json' -d '{"from":"EVCPlus","text":"Waxaad $1 ka heshay 615000000"}'`;
+    $('#main').innerHTML = `<h2>SMS Agent · Dhigasho toos ah</h2>
+      <div class="panel"><h3>Xaaladda taleefanka agent-ka: ${agentBadge(ag.last_seen)}</h3>
+        <p style="color:var(--muted);margin-top:0">Ku rakib taleefanka ay ku jiraan SIM-yada EVC / Zaad / Sahal app <b>SMS forwarder</b> ah (Android), una dir SMS kasta oo soo gala URL-kan:</p>
+        <div class="kv"><span>Webhook URL</span><b class="mono">${esc(ag.webhook)} <button class="b" data-copy="${esc(ag.webhook)}">Koobiyee</button></b>
+          <span>Header</span><b class="mono">X-Agent-Key: ${esc(ag.key)} <button class="b" data-copy="${esc(ag.key)}">Koobiyee</button></b>
+          <span>Ama URL buuxa</span><b class="mono">${esc(ag.webhook)}?key=${esc(ag.key)} <button class="b" data-copy="${esc(ag.webhook + '?key=' + ag.key)}">Koobiyee</button></b>
+          <span>Body (JSON)</span><b class="mono">{"from": "%from%", "text": "%text%"}</b>
+          <span>Tijaabo (curl)</span><b class="mono" style="font-size:11px">${esc(curl)}</b></div>
+        <div class="toolbar" style="margin-top:12px;margin-bottom:0"><button class="b no" id="rot">Beddel furaha (key)</button></div>
+      </div>
+      <div class="panel"><h3>Tijaabi SMS (iyadoo aan taleefan la isticmaalin)</h3><form class="form" id="simf">
+        <label><span>Diraha (sender)</span><input name="sender" value="EVCPlus"></label>
+        <label class="full"><span>Qoraalka SMS-ka</span><textarea name="body" rows="2">[-EVCPlus-] Waxaad $5 ka heshay 252615551234, Tix: 12345678, Tar: 05/12/26 14:20:11, Haraagaagu waa $120.50</textarea></label>
+        <div><button class="b pri">Dir</button></div></form><p id="simr" style="margin-bottom:0"></p></div>
+      <div class="toolbar"><select id="smsst"><option value="">Dhammaan</option>${Object.entries(SMS_ST).map(([k, [, l]]) => `<option value="${k}" ${state.smsSt === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="panel" id="smst">${rows.length ? `<table><thead><tr><th>Waqti</th><th>SMS</th><th>Habka</th><th>Diraha</th><th class="num">Lacag</th><th>TID</th><th>Xaalad</th><th></th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td class="sub" style="white-space:nowrap">${when(r.received_at)}</td>
+          <td style="max-width:360px"><div class="sub">${esc(r.sender)}</div>${esc(r.body)}</td>
+          <td>${r.method ? `<span class="mlogo" style="background:${esc(r.method.color)};color:${esc(r.method.text_color)}">${esc(r.method.name)}</span>` : '—'}</td>
+          <td class="mono">${esc(r.phone) || '—'}</td><td class="num">${r.amount == null ? '—' : money(r.amount)}</td><td class="mono">${esc(r.tid) || '—'}</td>
+          <td><span class="tag ${SMS_ST[r.status][0]}">${SMS_ST[r.status][1]}</span>
+            ${r.transaction ? `<div class="sub">${esc(r.transaction.ref)} · ${esc(r.transaction.user)}</div>` : r.note ? `<div class="sub">${esc(r.note)}</div>` : ''}</td>
+          <td><div class="row-actions">${r.status === 'unmatched' || (r.status === 'ignored' && r.amount) ? `<button class="b ok" data-link="${r.id}">Ku xir</button>` : ''}
+            ${r.status === 'unmatched' ? `<button class="b" data-ign="${r.id}">Iska dhaaf</button>` : ''}</div></td></tr>`).join('')}</tbody></table>`
+        : '<div class="empty">Weli SMS lama helin.</div>'}</div>`;
+    $('#main').querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => { navigator.clipboard.writeText(b.dataset.copy).then(() => toast('Waa la koobiyeeyay')); }));
+    $('#rot').onclick = async () => {
+      if (!confirm('Furaha cusub ka dib, taleefanka agent-ka waa in lagu cusbooneysiiyaa. Sii wad?')) return;
+      await api('/admin/agent/rotate', { method: 'POST' }); smsTab();
+    };
+    $('#smsst').onchange = (e) => { state.smsSt = e.target.value; smsTab(); };
+    $('#simf').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const r = await api('/admin/sms/simulate', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+        $('#simr').innerHTML = r.matched ? `<span class="tag completed">La xiray: ${esc(r.matched.ref)} · ${esc(r.matched.user.name)} · ${money(r.matched.net)}</span>`
+          : `<span class="tag ${SMS_ST[r.sms.status][0]}">${SMS_ST[r.sms.status][1]}</span> ${esc(r.sms.note)} · lacag: ${r.sms.amount ?? '—'} · lambar: ${esc(r.sms.phone) || '—'} · TID: ${esc(r.sms.tid) || '—'}`;
+        setTimeout(smsTab, 1500);
+      } catch (err) { toast(err.message, true); }
+    };
+    $('#smst').onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const r = rows.find((x) => x.id === Number(b.dataset.link || b.dataset.ign)); if (!r) return;
+      if (b.dataset.ign) { await api(`/admin/sms/${r.id}/ignore`, { method: 'POST' }); return smsTab(); }
+      const pend = (await api('/admin/transactions?status=pending&type=deposit&limit=200')).filter((t) => !r.method_id || t.method?.name === r.method?.name);
+      modal(`<h3>Ku xir SMS-ka codsi dhigasho</h3><p class="sub">${esc(r.body)}</p>
+        <p>Lacagta <b>${money(r.amount)}</b> ayaa lagu shubayaa codsiga aad doorato (khidmadda kadib).</p>
+        ${pend.length ? `<table><tbody>${pend.map((t) => `<tr><td class="mono">${esc(t.ref)}<div class="sub">${when(t.created_at)}</div></td><td>${esc(t.user.name)}<div class="sub">${esc(t.account)}</div></td><td>${mtag(t.method)}</td><td class="num">${money(t.amount)}</td><td><button class="b ok" data-pick="${t.id}">Dooro</button></td></tr>`).join('')}</tbody></table>`
+          : '<div class="empty">Codsi dhigasho oo sugaya ma jiro.</div>'}
+        <div class="foot"><button class="b" data-close>Jooji</button></div>`, (m) => {
+        m.onclick = async (ev) => {
+          const pb = ev.target.closest('[data-pick]'); if (!pb) return;
+          try { const t = await api(`/admin/sms/${r.id}/match`, { method: 'POST', body: { transaction_id: Number(pb.dataset.pick) } }); closeModal(); toast(`La xiray: ${t.ref}`); smsTab(); }
+          catch (err) { toast(err.message, true); }
+        };
+      });
+    };
+  }
+
   // ---------- users ----------
   async function users() {
     const rows = await api(`/admin/users?q=${encodeURIComponent(state.userQ)}`);
@@ -233,7 +305,7 @@
     $('#main').innerHTML = `<h2>Hababka lacagta</h2>
       <div class="toolbar"><button class="b pri" id="add">+ Ku dar hab cusub</button></div>
       <div class="panel" id="mt"><table><thead><tr><th>Habka</th><th>Nooc</th><th>Lambarkayaga</th><th class="num">Khidmad dhig/bix</th><th class="num">Min / Max</th><th>Dhigasho</th><th>La bixid</th><th></th></tr></thead><tbody>
-      ${rows.map((m) => `<tr><td>${mtag(m)}</td><td>${m.kind === 'mobile' ? 'Mobile money' : 'Sharad'}</td><td class="mono">${esc(m.account_number) || '<span style="color:var(--red)">lama gelin</span>'}</td>
+      ${rows.map((m) => `<tr><td>${mtag(m)}</td><td>${m.kind === 'mobile' ? 'Mobile money' : 'Sharad'}${m.auto ? ' <span class="tag active">⚡ toos</span>' : ''}</td><td class="mono">${esc(m.account_number) || '<span style="color:var(--red)">lama gelin</span>'}</td>
         <td class="num">${m.deposit_fee_pct}% / ${m.withdraw_fee_pct}%</td><td class="num">${money(m.min_amount)} / ${money(m.max_amount)}</td>
         <td><span class="tag ${m.deposit_enabled ? 'active' : 'blocked'}">${m.deposit_enabled ? 'Furan' : 'Xiran'}</span></td>
         <td><span class="tag ${m.withdraw_enabled ? 'active' : 'blocked'}">${m.withdraw_enabled ? 'Furan' : 'Xiran'}</span></td>
@@ -255,6 +327,8 @@
       <label><span>Midabka asalka</span><input name="color" type="color" value="${esc(v.color)}"></label>
       <label><span>Midabka qoraalka</span><input name="text_color" type="color" value="${esc(v.text_color)}"></label>
       <label class="full"><span>Logo URL (ikhtiyaari — isticmaal kaliya logo aad xaq u leedahay)</span><input name="logo_url" value="${esc(v.logo_url)}" placeholder="https://…"></label>
+      <label class="full"><span>SMS keywords — erayada lagu garto SMS-ka habkan (kala saar comma). Haddii la buuxiyo, dhigashadu way toos noqoneysaa.</span><input name="sms_keywords" value="${esc(v.sms_keywords || '')}" placeholder="EVCPlus,192"></label>
+      <label class="full"><span>USSD lacag dirid ({number} iyo {amount})</span><input name="ussd_template" value="${esc(v.ussd_template || '')}" placeholder="*712*{number}*{amount}#"></label>
       <label class="full"><span>Tilmaamaha isticmaalaha</span><textarea name="instructions" rows="3">${esc(v.instructions)}</textarea></label>
       <label class="chk"><input type="checkbox" name="deposit_enabled" ${v.deposit_enabled ? 'checked' : ''}> Dhigasho furan</label>
       <label class="chk"><input type="checkbox" name="withdraw_enabled" ${v.withdraw_enabled ? 'checked' : ''}> La bixid furan</label>
@@ -289,9 +363,9 @@
   // ---------- settings ----------
   async function settings() {
     const s = await api('/admin/settings');
-    const L = { app_name: 'Magaca app-ka', whatsapp: 'WhatsApp-ka taageerada (lambar caalami ah, tusaale 2526…)', announcement: 'Ogeysiiska bogga hore', points_per_dollar: 'Dhibco $1 kasta', point_value: 'Qiimaha 1 dhibic ($)', min_redeem_points: 'Ugu yaraan dhibcaha la beddeli karo', referral_points: 'Dhibcaha promocode-ka (casuumaad)' };
+    const L = { app_name: 'Magaca app-ka', whatsapp: 'WhatsApp-ka taageerada (lambar caalami ah, tusaale 2526…)', announcement: 'Ogeysiiska bogga hore', points_per_dollar: 'Dhibco $1 kasta', point_value: 'Qiimaha 1 dhibic ($)', min_redeem_points: 'Ugu yaraan dhibcaha la beddeli karo', referral_points: 'Dhibcaha promocode-ka (casuumaad)', sms_match_window_minutes: 'SMS: muddada codsiga lagu xiri karo (daqiiqo)', sms_incoming_words: 'SMS: erayada lacag soo gashay (comma)' };
     $('#main').innerHTML = `<h2>Dejinta</h2><div class="panel"><form class="form" id="sf">
-      ${Object.entries(L).map(([k, l]) => `<label class="${k === 'announcement' ? 'full' : ''}"><span>${l}</span><input name="${k}" value="${esc(s[k])}"></label>`).join('')}
+      ${Object.entries(L).map(([k, l]) => `<label class="${k === 'announcement' || k === 'sms_incoming_words' ? 'full' : ''}"><span>${l}</span><input name="${k}" value="${esc(s[k])}"></label>`).join('')}
       <div><button class="b pri">Kaydi</button></div></form></div>
       <div class="panel"><h3>Password-kaaga</h3><form class="form" id="pwf">
         <label><span>Password-kii hore</span><input name="old_password" type="password" required></label>

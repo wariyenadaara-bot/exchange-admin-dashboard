@@ -91,11 +91,29 @@ function open(file) {
       PRIMARY KEY (user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS sms_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      hash TEXT NOT NULL,
+      sender TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      method_id INTEGER REFERENCES methods(id),
+      amount INTEGER,
+      phone TEXT NOT NULL DEFAULT '',
+      tid TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'unmatched' CHECK (status IN ('matched','unmatched','ignored','duplicate')),
+      transaction_id INTEGER REFERENCES transactions(id),
+      note TEXT NOT NULL DEFAULT '',
+      received_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sms_hash ON sms_messages(hash);
+    CREATE INDEX IF NOT EXISTS idx_sms_status ON sms_messages(status, id DESC);
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
   `);
+  migrate(db);
   seed(db);
   return db;
 }
@@ -108,6 +126,27 @@ const DEFAULT_SETTINGS = {
   min_redeem_points: '100',
   referral_points: '200',       // given to referrer on referee's first completed deposit
   announcement: 'Ku soo dhawoow! Dhigasho iyo la bixid degdeg ah 24/7.',
+  // --- SMS agent (auto-deposit) ---
+  agent_key: '',                 // generated on first start
+  agent_last_seen: '',
+  sms_match_window_minutes: '180', // how old a pending deposit can be and still match an SMS
+  sms_incoming_words: 'heshay,ka heshay,soo dirtay,kuu soo dirtay,lagu shubay,received,credited',
+};
+
+// Columns added after the first release.
+function migrate(db) {
+  const cols = db.prepare('PRAGMA table_info(methods)').all().map((c) => c.name);
+  if (!cols.includes('sms_keywords')) db.exec("ALTER TABLE methods ADD COLUMN sms_keywords TEXT NOT NULL DEFAULT ''");
+  if (!cols.includes('ussd_template')) db.exec("ALTER TABLE methods ADD COLUMN ussd_template TEXT NOT NULL DEFAULT ''");
+}
+
+// How the agent phone recognises each operator's SMS, and the USSD code a
+// customer dials to send money. Verify these with your operator; both are
+// editable in the admin panel.
+const METHOD_SMS = {
+  evc: ['EVCPlus,EVC Plus,EVC,192', '*712*{number}*{amount}#'],
+  zaad: ['Zaad,ZAAD,Telesom', '*220*{number}*{amount}#'],
+  sahal: ['Sahal,Golis', '*883*{number}*{amount}#'],
 };
 
 // Payment methods are shown as coloured tiles with their name. Logos are left
@@ -135,10 +174,15 @@ function seed(db) {
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     DEFAULT_METHODS.forEach(([code, name, kind, color, text, label], i) => {
       const instr = kind === 'mobile'
-        ? `Lacagta u dir lambarkayaga ${name}, kadibna geli lambarka aad ka soo dirtay iyo ID-ga macaamilka.`
+        ? `Gudbi codsiga, kadibna lacagta u dir lambarkayaga ${name} adigoo isticmaalaya lambarka aad halkan ku qortay. Si toos ah ayaa laguugu shubayaa.`
         : `Dhigasho: ka samee "withdraw" akoonkaaga ${name} kadibna geli code-ka. La bixid: geli ID-ga akoonkaaga.`;
       ins.run(code, name, kind, color, text, label, i, instr);
     });
+  }
+  const setSms = db.prepare("UPDATE methods SET sms_keywords = ?, ussd_template = ? WHERE code = ? AND sms_keywords = '' AND ussd_template = ''");
+  for (const [code, [kw, ussd]] of Object.entries(METHOD_SMS)) setSms.run(kw, ussd, code);
+  if (!db.prepare("SELECT value FROM settings WHERE key = 'agent_key'").get().value) {
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'agent_key'").run(require('node:crypto').randomBytes(24).toString('hex'));
   }
 }
 
