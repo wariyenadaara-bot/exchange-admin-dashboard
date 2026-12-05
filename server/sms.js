@@ -26,6 +26,19 @@ function parseTid(text) {
   return m ? m[1] : '';
 }
 
+// EVC Plus SMS have no transaction id, e.g.
+//   "[-EVCPLUS-] waxaad $200 ka heshay 061xxxxxxx, Tar: 05/12/26 16:11:45 haraagagu waa $2,542.61."
+// The timestamp + sender phone identify a transfer well enough to stop the same
+// SMS being credited twice (two transfers from one number in the same second
+// are not possible).
+function fallbackTid(text, phone) {
+  const m = text.match(/\b(?:tar(?:iikh)?|date)\W{0,3}(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\D{1,3}(\d{1,2}):(\d{2})(?::(\d{2}))?/i);
+  if (!m || !phone) return '';
+  const [, d, mo, y, h, mi, sec = '00'] = m;
+  const p2 = (x) => x.padStart(2, '0');
+  return `T${p2(y.slice(-2))}${p2(mo)}${p2(d)}${p2(h)}${mi}${sec}-${phone}`;
+}
+
 function detectMethod(methods, sender, body) {
   const hay = `${sender} ${body}`.toLowerCase();
   for (const m of methods) {
@@ -40,4 +53,4 @@ function isIncoming(body, words) {
   return String(words || '').split(',').map((w) => w.trim().toLowerCase()).filter(Boolean).some((w) => b.includes(w));
 }
 
-module.exports = { parseAmount, parsePhone, parseTid, detectMethod, isIncoming, last9 };
+module.exports = { parseAmount, parsePhone, parseTid, fallbackTid, detectMethod, isIncoming, last9 };

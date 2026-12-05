@@ -184,6 +184,7 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
         amount: amountD != null ? toUnits(amountD) : null,
         phone: sms.parsePhone(body), tid: sms.parseTid(body),
       };
+      if (!row.tid) row.tid = sms.fallbackTid(body, row.phone);
       let status = 'unmatched'; let note = '';
       if (db.prepare('SELECT 1 FROM sms_messages WHERE hash = ?').get(hash)) { status = 'duplicate'; note = 'SMS-kan horay ayaa loo helay'; }
       else if (row.tid && m && db.prepare("SELECT 1 FROM sms_messages WHERE method_id = ? AND tid = ? AND status != 'duplicate'").get(m.id, row.tid)) { status = 'duplicate'; note = 'TID-kan horay ayaa loo isticmaalay'; }

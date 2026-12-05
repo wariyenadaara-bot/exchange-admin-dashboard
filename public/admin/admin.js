@@ -203,8 +203,8 @@
         <div class="toolbar" style="margin-top:12px;margin-bottom:0"><button class="b no" id="rot">Beddel furaha (key)</button></div>
       </div>
       <div class="panel"><h3>Tijaabi SMS (iyadoo aan taleefan la isticmaalin)</h3><form class="form" id="simf">
-        <label><span>Diraha (sender)</span><input name="sender" value="EVCPlus"></label>
-        <label class="full"><span>Qoraalka SMS-ka</span><textarea name="body" rows="2">[-EVCPlus-] Waxaad $5 ka heshay 252615551234, Tix: 12345678, Tar: 05/12/26 14:20:11, Haraagaagu waa $120.50</textarea></label>
+        <label><span>Diraha (sender)</span><input name="sender" value="192"></label>
+        <label class="full"><span>Qoraalka SMS-ka</span><textarea name="body" rows="2">[-EVCPLUS-] waxaad $5 ka heshay 0615551234, Tar: 05/12/26 16:11:45 haraagagu waa $2,542.61.</textarea></label>
         <div><button class="b pri">Dir</button></div></form><p id="simr" style="margin-bottom:0"></p></div>
       <div class="toolbar"><select id="smsst"><option value="">Dhammaan</option>${Object.entries(SMS_ST).map(([k, [, l]]) => `<option value="${k}" ${state.smsSt === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="panel" id="smst">${rows.length ? `<table><thead><tr><th>Waqti</th><th>SMS</th><th>Habka</th><th>Diraha</th><th class="num">Lacag</th><th>TID</th><th>Xaalad</th><th></th></tr></thead><tbody>

@@ -157,3 +157,19 @@ test('SMS agent auto-approves deposits', async () => {
   assert.equal((await call(`/admin/sms/${row.id}/match`, { token: admin, method: 'POST', body: { transaction_id: d4.id } })).status, 409);
   assert.equal((await call('/me', { token: u })).data.user.balance, 23);
 });
+
+test('real EVC Plus SMS (no TID)', async () => {
+  const admin = (await call('/auth/login', { method: 'POST', body: { phone: '999999', password: 'admin123' } })).data.token;
+  const ag = (await call('/admin/agent', { token: admin })).data;
+  const evc = (await call('/admin/methods', { token: admin })).data.find((m) => m.code === 'evc');
+  const u = (await call('/auth/register', { method: 'POST', body: { name: 'Hodan', phone: '252617770001', password: 'secret1' } })).data.token;
+  const real = '[-EVCPLUS-] waxaad $200 ka heshay 0617770001, Tar: 05/12/26 16:11:45 haraagagu waa $2,542.61.\nLa soo deg App-ka WAAFI http://onelink.to/waafi';
+  assert.equal(sms.fallbackTid(real, '617770001'), 'T261205161145-617770001');
+  const d = (await call('/transactions', { token: u, method: 'POST', body: { type: 'deposit', method_id: evc.id, amount: 200, account: '0617770001' } })).data;
+  const hook = (text) => fetch(`${base}/sms/incoming`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Key': ag.key }, body: JSON.stringify({ from: '192', text }) }).then((r) => r.json());
+  const r = await hook(real);
+  assert.equal(r.status, 'matched'); assert.equal(r.matched, d.ref);
+  // same transfer forwarded again with different trailing text -> still a duplicate
+  assert.equal((await hook(real.split('\n')[0])).status, 'duplicate');
+  assert.equal((await call('/me', { token: u })).data.user.balance, 200);
+});

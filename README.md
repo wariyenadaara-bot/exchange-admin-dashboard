@@ -49,7 +49,8 @@ Server ──(4) la mid dhig (lambar + lacag) → ansixi → app-ka ✓
 
 Sida loo xiro SMS-ka iyo codsiga:
 - Habka waxaa lagu gartaa diraha/erayada SMS-ka; lacagta = `$` ugu horreeya;
-  lambarka = lambarka ugu horreeya ee 6x/7x/9x; TID = qoraalka `Tix:`/`TID:`.
+  lambarka = lambarka ugu horreeya ee 6x/7x/9x (`061…`, `25261…`); TID = qoraalka `Tix:`/`TID:`.
+  EVC Plus SMS-keeda TID ma laha, sidaas darteed aqoonsiga waxaa laga sameeyaa `Tar:` (waqtiga) + lambarka diraha.
 - SMS-ka waxaa lala xiriiriyaa codsi *sugaya* oo isku hab, isku lambar iyo isku
   lacag ah (muddada `sms_match_window_minutes`). Haddii lacagtu ka duwan tahay
   laakiin lambarkaas codsi kaliya leeyahay, waxaa lagu shubayaa lacagta dhab
