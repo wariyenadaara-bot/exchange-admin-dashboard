@@ -32,6 +32,9 @@ test('full deposit / withdraw / referral flow', async () => {
   // non-admin cannot reach admin endpoints
   assert.equal((await call('/admin/stats', { token: bob })).status, 403);
 
+  assert.deepEqual((await call('/methods', { token: bob })).data.map((m) => m.code), ['evc']);
+  const all = (await call('/admin/methods', { token: admin })).data;
+  await call(`/admin/methods/${all.find((m) => m.code === '1xbet').id}`, { token: admin, method: 'PATCH', body: { deposit_enabled: true, withdraw_enabled: true } });
   const methods = (await call('/methods', { token: bob })).data;
   const evc = methods.find((m) => m.code === 'evc');
   await call(`/admin/methods/${evc.id}`, { token: admin, method: 'PATCH', body: { deposit_fee_pct: 1, account_number: '615000000' } });

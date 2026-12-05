@@ -178,6 +178,8 @@ function seed(db) {
         : `Dhigasho: ka samee "withdraw" akoonkaaga ${name} kadibna geli code-ka. La bixid: geli ID-ga akoonkaaga.`;
       ins.run(code, name, kind, color, text, label, i, instr);
     });
+    // Start with EVC Plus only; switch the others on from Admin → Hababka lacagta.
+    db.exec("UPDATE methods SET deposit_enabled = 0, withdraw_enabled = 0 WHERE code != 'evc'");
   }
   const setSms = db.prepare("UPDATE methods SET sms_keywords = ?, ussd_template = ? WHERE code = ? AND sms_keywords = '' AND ussd_template = ''");
   for (const [code, [kw, ussd]] of Object.entries(METHOD_SMS)) setSms.run(kw, ussd, code);
