@@ -325,7 +325,7 @@
           ? `<div class="okmark">✓</div><b>Lacagta waa la helay!</b><p>${money(t.net, 2)} ayaa lagugu shubay. ${t.note ? esc(t.note) : ''}</p>`
           : `<div class="okmark bad">✕</div><b>Codsiga waa la diiday</b><p>${esc(t.note)}</p>`;
       } catch { /* keep waiting */ }
-    }, 4000);
+    }, 2000);
   }
 
   function sheetTx(t, fresh = false) {
