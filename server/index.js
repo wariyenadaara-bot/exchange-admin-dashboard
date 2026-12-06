@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { open, getSettings, tx, toUnits, toDollars } = require('./db');
 const sms = require('./sms');
+const xb = require('./onexbet');
 
 // ---------- helpers ----------
 class HttpError extends Error {
@@ -67,8 +68,12 @@ const TX_SELECT = `
   JOIN users u ON u.id = t.user_id`;
 
 // ---------- app ----------
-function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), adminPhone, adminPassword, log = console.log } = {}) {
+function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), adminPhone, adminPassword, log = console.log, onexbet } = {}) {
   const db = open(dbFile);
+  // 1xBet cashdesk API: on when ONEXBET_* env vars are set (see .env.example).
+  const xbetCfg = onexbet !== undefined ? onexbet : xb.fromEnv();
+  const xbet = xbetCfg ? xb.client(xbetCfg) : null;
+  const isXbet = (m) => !!xbet && m.code === '1xbet';
   const app = express();
   app.disable('x-powered-by');
   // Behind a reverse proxy (nginx, Render, Railway…) set TRUST_PROXY=1 so client IPs are read correctly.
@@ -223,6 +228,47 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
   }
   function touchAgent() { db.prepare("UPDATE settings SET value = datetime('now') WHERE key = 'agent_last_seen'").run(); }
 
+  // ---------- 1xBet cashdesk ----------
+  // Settle a just-created 1xBet transaction through the API.
+  //   withdraw (wallet -> 1xBet): funds are already held; top up the player.
+  //   deposit  (1xBet -> wallet): collect the player's withdrawal code, credit the wallet.
+  // A clear refusal rejects (held funds return). An unknown outcome (timeout,
+  // 5xx) leaves it pending with a note so a person checks the cashdesk:
+  // retrying blindly could pay twice.
+  async function runXbet(id) {
+    const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
+    const m = db.prepare('SELECT * FROM methods WHERE id = ?').get(t.method_id);
+    const s = getSettings(db);
+    const done = () => db.prepare(`${TX_SELECT} WHERE t.id = ?`).get(id);
+    const pend = (note) => { db.prepare("UPDATE transactions SET note = ? WHERE id = ? AND status = 'pending'").run(note, id); return done(); };
+    const decide = (action, note, fn) => {
+      try { return tx(db, () => { if (fn) fn(); return applyDecision(id, action, note, null); }); }
+      catch (e) { if (e.status === 409) return done(); throw e; } // admin got there first
+    };
+    const refused = (e) => e instanceof xb.Refused;
+
+    let player;
+    try { player = await xbet.player(t.account); }
+    catch (e) { return refused(e) ? decide('reject', 'ID-ga 1xBet lama helin.') : pend(`${e.message}. Isku day mar kale ama gacan ku xali.`); }
+
+    const cur = String(s.onexbet_currency_id || '').trim();
+    if (!cur) return pend(`1xBet currencyId=${player.currencyId}. Admin: ku deji "1xBet currencyId" Dejinta si uu toos u shaqeeyo.`);
+    if (String(player.currencyId) !== cur) return decide('reject', 'Akoonka 1xBet lacagtiisu kuma jirto USD. Isticmaal akoon USD ah.');
+
+    if (t.type === 'withdraw') {
+      try { await xbet.deposit(player.userId, toDollars(t.net)); }
+      catch (e) { return refused(e) ? decide('reject', e.message) : pend(`${e.message}. Hubi cashdesk-ka: haddii lacagtu gashay 1xBet riix Ansixi, haddii kale Diid.`); }
+      return decide('approve', `1xBet ID ${player.userId}`);
+    }
+    let r;
+    try { r = await xbet.payout(player.userId, t.proof); }
+    catch (e) { return refused(e) ? decide('reject', e.message) : pend(`${e.message}. Hubi cashdesk-ka: haddii lacagtu ka baxday 1xBet, macmiilka ugu shub "Hagaaji", kadib Diid.`); }
+    const amount = toUnits(r.summa);
+    const fee = Math.round(amount * m.deposit_fee_pct / 100);
+    return decide('approve', `1xBet: $${r.summa}`, () =>
+      db.prepare('UPDATE transactions SET amount = ?, fee = ?, net = ? WHERE id = ?').run(amount, fee, amount - fee, id));
+  }
+
   // Simple in-memory login throttle: 10 attempts / 15 min per phone+ip.
   const attempts = new Map();
   function throttle(key, limit = 10) {
@@ -232,6 +278,9 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     a.push(now); attempts.set(key, a);
   }
 
+  const wrapAsync = (fn) => (req, res, next) => {
+    Promise.resolve().then(() => fn(req, res)).then((out) => { if (out !== undefined) res.json(out); }, next);
+  };
   const wrap = (fn) => (req, res, next) => {
     try { const out = fn(req, res); if (out !== undefined) res.json(out); } catch (e) { next(e); }
   };
@@ -334,7 +383,15 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
   }));
 
   api.get('/methods', wrap(() => db.prepare('SELECT * FROM methods ORDER BY sort, id').all()
-    .filter((m) => m.deposit_enabled || m.withdraw_enabled).map(publicMethod)));
+    .filter((m) => m.deposit_enabled || m.withdraw_enabled).map((m) => ({ ...publicMethod(m), api: isXbet(m) }))));
+
+  // Let the customer confirm a 1xBet ID before sending money (name is masked).
+  api.get('/onexbet/player/:id', wrapAsync(async (req) => {
+    if (!xbet) fail(404, '1xBet API lama dejin.');
+    throttle(`xbet-lookup|${req.user.id}`, 30);
+    try { const p = await xbet.player(req.params.id); return { userId: p.userId, name: xb.maskName(p.name) }; }
+    catch (e) { fail(e instanceof xb.Refused ? 404 : 502, e instanceof xb.Refused ? 'ID-gan 1xBet lama helin.' : 'Hadda lama hubin karo, isku day mar kale.'); }
+  }));
 
   api.get('/transactions', wrap((req) => {
     const limit = Math.min(Number(req.query.limit) || 50, 200);
@@ -343,17 +400,22 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     return rows.map((t) => { const p = publicTx(t); delete p.user; return p; });
   }));
 
-  api.post('/transactions', wrap((req) => {
+  api.post('/transactions', wrapAsync(async (req) => {
     const type = req.body.type;
     if (!['deposit', 'withdraw'].includes(type)) fail(400, 'Nooca macaamilka sax ma aha.');
     const m = db.prepare('SELECT * FROM methods WHERE id = ?').get(Number(req.body.method_id));
     if (!m) fail(400, 'Habka lacagta lama helin.');
     if (type === 'deposit' && !m.deposit_enabled) fail(400, `Dhigashada ${m.name} hadda waa xiran tahay.`);
     if (type === 'withdraw' && !m.withdraw_enabled) fail(400, `La bixidda ${m.name} hadda waa xiran tahay.`);
-    const amount = toUnits(req.body.amount);
-    if (!Number.isFinite(amount) || amount <= 0) fail(400, 'Lacagta geli.');
-    if (amount < m.min_amount) fail(400, `Ugu yaraan waa $${toDollars(m.min_amount)}.`);
-    if (amount > m.max_amount) fail(400, `Ugu badnaan waa $${toDollars(m.max_amount)}.`);
+    // A 1xBet payout (deposit into the wallet) is for whatever the player
+    // withdrew in 1xBet; the API tells us the amount, so none is asked for.
+    const apiPayout = type === 'deposit' && isXbet(m);
+    const amount = apiPayout ? 0 : toUnits(req.body.amount);
+    if (!apiPayout) {
+      if (!Number.isFinite(amount) || amount <= 0) fail(400, 'Lacagta geli.');
+      if (amount < m.min_amount) fail(400, `Ugu yaraan waa $${toDollars(m.min_amount)}.`);
+      if (amount > m.max_amount) fail(400, `Ugu badnaan waa $${toDollars(m.max_amount)}.`);
+    }
     const account = str(req.body.account, 60);
     if (!account) fail(400, `${m.account_label} geli.`);
     const proof = str(req.body.proof, 120);
@@ -385,7 +447,8 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
       }
       return db.prepare(`${TX_SELECT} WHERE t.id = ?`).get(t.id);
     });
-    const p = publicTx(created); delete p.user;
+    const final = isXbet(m) ? await runXbet(created.id) : created;
+    const p = publicTx(final); delete p.user;
     return p;
   }));
 
@@ -566,6 +629,18 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     const put = db.prepare('UPDATE settings SET value = ? WHERE key = ?');
     for (const [k, v] of Object.entries(req.body || {})) if (k in s && !k.startsWith('agent_')) put.run(str(v, 500), k);
     return getSettings(db);
+  }));
+
+  admin.get('/onexbet', wrapAsync(async () => {
+    if (!xbet) return { configured: false };
+    try { return { configured: true, ...(await xbet.balance()) }; }
+    catch (e) { return { configured: true, error: e.message }; }
+  }));
+  // Admin lookup shows the full name and currencyId (to set onexbet_currency_id).
+  admin.get('/onexbet/player/:id', wrapAsync(async (req) => {
+    if (!xbet) fail(404, '1xBet API lama dejin.');
+    try { return await xbet.player(req.params.id); }
+    catch (e) { fail(e instanceof xb.Refused ? 404 : 502, e.message); }
   }));
 
   admin.get('/agent', wrap((req) => {

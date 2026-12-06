@@ -130,6 +130,7 @@ const DEFAULT_SETTINGS = {
   agent_key: '',                 // generated on first start
   agent_last_seen: '',
   sms_match_window_minutes: '180', // how old a pending deposit can be and still match an SMS
+  onexbet_currency_id: '',       // 1xBet currencyId accepted (the USD one); empty = 1xBet API waits for admin
   sms_incoming_words: 'heshay,ka heshay,soo dirtay,kuu soo dirtay,lagu shubay,received,credited',
 };
 

@@ -231,35 +231,51 @@
     const isDep = type === 'deposit';
     const fee = isDep ? m.deposit_fee_pct : m.withdraw_fee_pct;
     openSheet(`${TYPE[type]} · ${esc(m.name)}`, `
-      ${isDep && m.auto ? `<div class="paybox"><small style="color:var(--green);font-weight:800">⚡ SI TOOS AH</small>
+      ${m.api ? `<div class="paybox"><small style="color:var(--green);font-weight:800">⚡ SI TOOS AH · ${esc(m.name)}</small>
+          <p style="margin-top:4px">${isDep
+            ? `1. ${esc(m.name)}-ka ka samee <b>la bixid (withdraw)</b>, dooro cashdesk-kayaga.<br>2. Geli ID-gaaga iyo code-ka aad heshay.<br>3. Lacagta isla markiiba ayaa wallet-kaaga lagu shubayaa.`
+            : `Geli ID-ga ${esc(m.name)} iyo lacagta. Isla markiiba ayay akoonkaaga ${esc(m.name)} ku dhacaysaa.<br>Haraaga: <b>${money(state.me.balance, 2)}</b>`}</p>
+          ${m.instructions ? `<p>${esc(m.instructions)}</p>` : ''}</div>`
+      : isDep && m.auto ? `<div class="paybox"><small style="color:var(--green);font-weight:800">⚡ SI TOOS AH</small>
           <p style="margin-top:4px">1. Geli lacagta iyo lambarka aad ka dirayso, kadib gudbi.<br>2. Lacagta u dir lambarkayaga.<br>3. Isla markiiba ayaa laguugu shubayaa — sug daqiiqad.</p></div>`
       : isDep ? `<div class="paybox"><small style="color:var(--muted);font-weight:700">U DIR LACAGTA:</small>
           <div class="num"><span>${esc(m.account_number || '— (admin-ka ha geliyo)')}</span>${m.account_number ? `<button class="x" id="cp" aria-label="Koobiyee">${ICON.copy}</button>` : ''}</div>
           <p>${esc(m.instructions)}</p></div>`
         : `<div class="paybox"><small style="color:var(--muted);font-weight:700">LACAGTA KUU TAALO</small><div class="num">${money(state.me.balance, 4)}</div><p>${esc(m.instructions)}</p></div>`}
       <form id="txf">
-        <label class="field"><span>Lacagta ($)</span><input name="amount" type="number" inputmode="decimal" step="0.01" min="${m.min_amount}" max="${m.max_amount}" required placeholder="${m.min_amount} – ${m.max_amount}"></label>
-        <label class="field"><span>${esc(m.account_label)}</span><input name="account" required ${m.kind === 'mobile' ? `inputmode="tel" value="${esc(state.me.phone)}"` : ''}></label>
+        ${m.api && isDep ? '' : `<label class="field"><span>Lacagta ($)</span><input name="amount" type="number" inputmode="decimal" step="0.01" min="${m.min_amount}" max="${m.max_amount}" required placeholder="${m.min_amount} – ${m.max_amount}"></label>`}
+        <label class="field"><span>${esc(m.account_label)}</span><input name="account" required ${m.kind === 'mobile' ? `inputmode="tel" value="${esc(state.me.phone)}"` : 'inputmode="numeric"'}>
+          ${m.api ? '<small id="who" style="display:block;margin-top:6px;font-weight:700;min-height:18px"></small>' : ''}</label>
         ${isDep && !m.auto ? `<label class="field"><span>${m.kind === 'mobile' ? 'ID-ga macaamilka (SMS-ka)' : 'Withdraw code-ka'}</span><input name="proof" required></label>` : ''}
-        <div class="summary"><span>Khidmad (${fee}%)</span><b id="s-fee">$0.00</b><span>${isDep ? 'Waxaa lagugu shubayaa' : 'Waxaad helaysaa'}</span><b id="s-net">$0.00</b></div>
+        <div class="summary" ${m.api && isDep ? 'hidden' : ''}><span>Khidmad (${fee}%)</span><b id="s-fee">$0.00</b><span>${isDep ? 'Waxaa lagugu shubayaa' : 'Waxaad helaysaa'}</span><b id="s-net">$0.00</b></div>
         <p class="err" id="tx-err"></p>
         <button class="btn" type="submit">Gudbi codsiga</button>
       </form>`, (s) => {
       const cp = s.querySelector('#cp'); if (cp) cp.onclick = () => copy(m.account_number);
       const f = s.querySelector('#txf');
-      f.amount.oninput = () => {
+      if (m.api) {
+        const who = s.querySelector('#who');
+        f.account.onchange = async () => {
+          const id = f.account.value.replace(/\D/g, ''); if (!id) { who.textContent = ''; return; }
+          who.style.color = 'var(--muted)'; who.textContent = 'Waa la hubinayaa…';
+          try { const p = await api(`/onexbet/player/${id}`); who.style.color = 'var(--green)'; who.textContent = `✓ ${p.name}`; }
+          catch (err) { who.style.color = 'var(--red)'; who.textContent = err.message; }
+        };
+      }
+      if (f.amount) f.amount.oninput = () => {
         const a = Number(f.amount.value) || 0; const fe = a * fee / 100;
         s.querySelector('#s-fee').textContent = money(fe); s.querySelector('#s-net').textContent = money(a - fe);
       };
       f.onsubmit = async (e) => {
         e.preventDefault();
         const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+        if (m.api) btn.textContent = 'Waa la socodsiinayaa…';
         try {
           const body = { ...Object.fromEntries(new FormData(f)), type, method_id: m.id };
           const t = await api('/transactions', { method: 'POST', body });
           await loadAll(); render();
           if (isDep && m.auto && t.status === 'pending') sheetSendMoney(t, m); else sheetTx(t, true);
-        } catch (err) { s.querySelector('#tx-err').textContent = err.message; btn.disabled = false; }
+        } catch (err) { s.querySelector('#tx-err').textContent = err.message; btn.disabled = false; btn.textContent = 'Gudbi codsiga'; }
       };
     });
   }
@@ -311,8 +327,10 @@
   }
 
   function sheetTx(t, fresh = false) {
-    openSheet(fresh ? 'Codsiga waa la gudbiyay ✓' : 'Faahfaahinta', `
-      ${fresh ? '<p style="margin:0 0 14px;color:var(--muted)">Codsigaaga waa la helay. Waxaa lagu ansixin doonaa dhawaan — ogeysiis ayaad heli doontaa.</p>' : ''}
+    openSheet(fresh ? (t.status === 'pending' ? 'Codsiga waa la gudbiyay ✓' : TYPE[t.type]) : 'Faahfaahinta', `
+      ${fresh ? (t.status === 'completed' ? '<div class="okmark">✓</div><p style="margin:0 0 14px;text-align:center;font-weight:700">Waa la dhammeeyay!</p>'
+        : t.status === 'rejected' ? `<div class="okmark bad">✕</div><p style="margin:0 0 14px;text-align:center;font-weight:700">${esc(t.note || 'Waa la diiday')}</p>`
+        : '<p style="margin:0 0 14px;color:var(--muted)">Codsigaaga waa la helay. Waxaa lagu ansixin doonaa dhawaan — ogeysiis ayaad heli doontaa.</p>') : ''}
       <div class="paybox"><div class="kv">
         <span>Nooca</span><b>${TYPE[t.type]}${t.method ? ' · ' + esc(t.method.name) : ''}</b>
         <span>Ref</span><b>${esc(t.ref)}</b>

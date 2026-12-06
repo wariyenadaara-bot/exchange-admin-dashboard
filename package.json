@@ -5,8 +5,8 @@
   "main": "server/index.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node --no-warnings server/index.js",
-    "dev": "node --no-warnings --watch server/index.js",
+    "start": "node --no-warnings --env-file-if-exists=.env server/index.js",
+    "dev": "node --no-warnings --env-file-if-exists=.env --watch server/index.js",
     "test": "node --no-warnings --test test/*.test.js"
   },
   "engines": {

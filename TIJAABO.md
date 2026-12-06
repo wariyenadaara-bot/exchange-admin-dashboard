@@ -94,3 +94,40 @@ Oggolow **SMS permission**. Sidoo kale ka saar app-ka "battery optimization" si 
 
 ## Marka tijaabadu guuleysato
 Si macaamiil kale (taleefanno kale) ay u isticmaalaan, server-ku wuxuu u baahan yahay **cinwaan internet ah (domain + HTTPS)**. Taleefan A wuxuu ahaanayaa agent kaliya, forwarder-kiisuna wuxuu u diraa domain-kaas. Tan waan kaa caawin doonaa marka xigta.
+
+---
+
+# 1xBet API (Cashdesk)
+
+Marka la dejiyo, 1xBet wuxuu noqonayaa mid toos ah:
+- **Dhigasho (1xBet → wallet):** macmiilku 1xBet-ka ka sameeyaa *withdraw*, doortaa cashdesk-kaaga, helaa code. App-ka wuxuu ku geliyaa ID-giisa + code-ka, kadibna lacagta isla markiiba ayaa wallet-ka lagu shubaa.
+- **La bixid (wallet → 1xBet):** macmiilku wuxuu geliyaa ID-ga 1xBet + lacagta, kadibna isla markiiba ayay akoonkiisa 1xBet gashaa.
+
+## Dejinta (Termux)
+1. Server-ka jooji: **CTRL + c**
+2. Cusbooneysii, kadib samee faylka `.env`:
+```sh
+git pull
+cp .env.example .env
+nano .env
+```
+3. `nano` dhexdiisa buuxi xogta manager-ka 1xBet:
+```
+ONEXBET_HASH=...
+ONEXBET_CASHIERPASS=...
+ONEXBET_CASHDESK_ID=...
+```
+   Kaydi: **CTRL + o**, kadib **Enter**, kadib **CTRL + x**.
+4. Shid: `npm start` (password-ka admin-ka hadda wuxuu ku jiraa `.env`).
+5. Admin, kadib **Guudmar**: waa inaad aragtaa **1xBet Cashdesk** iyo haraaga.
+   Haddii ay qorto *401/403*, xogta ama saxiixa ayaa khaldan, ii sheeg.
+6. Isla bogga, **Hubi** ID-gaaga 1xBet (akoon USD ah), kadib qor **currencyId**-ga.
+   Kadib tag **Dejinta**, kadib **1xBet currencyId**, ku qor lambarkaas, kadibna **Kaydi**.
+   Inta tan la sameynayo, codsiyada 1xBet way sugayaan, lacagna ma dhaqaaqdo.
+7. **Hababka lacagta**, kadib **1XBET**: shid *Dhigasho* iyo *La bixid*.
+
+## Ammaanka
+- Codsi 1xBet ah oo API-gu si cad u diiday, lacagta isla markiiba ayaa macmiilka loogu celiyaa.
+- Haddii API-gu jawaab bixin waayo (internet go'ay, timeout), codsigu wuxuu ku jirayaa **Sugaya** isagoo leh fiiro. **Hubi cashdesk-ka 1xBet** kahor intaadan Ansixi/Diid riixin, si aan lacag laba jeer loo bixin.
+- Akoon 1xBet oo aan USD ahayn waa la diidayaa.
+- Su'aal u gudbi manager-ka: **ma u baahan yihiin IP whitelist?** Haddii haa, server-ku wuxuu u baahan yahay VPS leh IP go'an, maadaama IP-ga taleefanka uu is beddelo.

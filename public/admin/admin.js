@@ -74,7 +74,7 @@
 
   // ---------- dashboard ----------
   async function dashboard() {
-    const s = await api('/admin/stats'); setPending(s.pending);
+    const [s, xbet] = await Promise.all([api('/admin/stats'), api('/admin/onexbet')]); setPending(s.pending);
     const max = Math.max(1, ...s.by_method.map((m) => m.dep + m.wit));
     $('#main').innerHTML = `<h2>Guudmar</h2>
       <div class="cards">
@@ -90,11 +90,23 @@
         <div class="card"><small>Isticmaalayaal</small><b>${s.users}</b></div>
         <div class="card"><small>Cusub maanta</small><b>${s.users_today}</b></div>
       </div>
+      ${xbet.configured ? `<div class="panel"><h3>1xBet Cashdesk</h3>
+        ${xbet.error ? `<p style="color:var(--red);margin:0 0 10px">${esc(xbet.error)}</p>`
+          : `<div class="cards" style="margin-bottom:10px"><div class="card"><small>Haraaga cashdesk-ka</small><b>${xbet.balance ?? '—'}</b></div><div class="card"><small>Limit</small><b>${xbet.limit ?? '—'}</b></div></div>`}
+        <form class="toolbar" id="xlk" style="margin:0"><input name="id" placeholder="Hubi ID-ga ciyaaryahan 1xBet" inputmode="numeric"><button class="b">Hubi</button><span id="xlr"></span></form>
+      </div>` : ''}
       <div class="panel"><h3>7-dii maalmood ee la soo dhaafay · habab kasta</h3>
         <div class="legend"><span><i style="background:var(--green)"></i>Dhigasho</span><span><i style="background:var(--red)"></i>La bixid</span></div>
         <div class="bars">${s.by_method.map((m) => `<div class="bar"><span>${esc(m.name)}</span>
           <div class="track"><div class="dep" style="width:${(m.dep / max) * 100}%"></div><div class="wit" style="width:${(m.wit / max) * 100}%"></div></div>
           <span style="text-align:right">${money(m.dep + m.wit)}</span></div>`).join('')}</div></div>`;
+    const lk = $('#xlk');
+    if (lk) lk.onsubmit = async (e) => {
+      e.preventDefault();
+      const out = $('#xlr'); out.textContent = '…';
+      try { const p = await api(`/admin/onexbet/player/${encodeURIComponent(lk.id.value.trim())}`); out.innerHTML = `<b>${esc(p.name)}</b> · userId ${esc(p.userId)} · <b>currencyId ${esc(p.currencyId)}</b>`; }
+      catch (err) { out.innerHTML = `<span style="color:var(--red)">${esc(err.message)}</span>`; }
+    };
   }
 
   // ---------- transactions ----------
@@ -364,7 +376,7 @@
   // ---------- settings ----------
   async function settings() {
     const s = await api('/admin/settings');
-    const L = { app_name: 'Magaca app-ka', whatsapp: 'WhatsApp-ka taageerada (lambar caalami ah, tusaale 2526…)', announcement: 'Ogeysiiska bogga hore', points_per_dollar: 'Dhibco $1 kasta', point_value: 'Qiimaha 1 dhibic ($)', min_redeem_points: 'Ugu yaraan dhibcaha la beddeli karo', referral_points: 'Dhibcaha promocode-ka (casuumaad)', sms_match_window_minutes: 'SMS: muddada codsiga lagu xiri karo (daqiiqo)', sms_incoming_words: 'SMS: erayada lacag soo gashay (comma)' };
+    const L = { app_name: 'Magaca app-ka', whatsapp: 'WhatsApp-ka taageerada (lambar caalami ah, tusaale 2526…)', announcement: 'Ogeysiiska bogga hore', points_per_dollar: 'Dhibco $1 kasta', point_value: 'Qiimaha 1 dhibic ($)', min_redeem_points: 'Ugu yaraan dhibcaha la beddeli karo', referral_points: 'Dhibcaha promocode-ka (casuumaad)', sms_match_window_minutes: 'SMS: muddada codsiga lagu xiri karo (daqiiqo)', sms_incoming_words: 'SMS: erayada lacag soo gashay (comma)', onexbet_currency_id: '1xBet currencyId (USD) — ka hel "Hubi" ee Guudmar' };
     $('#main').innerHTML = `<h2>Dejinta</h2><div class="panel"><form class="form" id="sf">
       ${Object.entries(L).map(([k, l]) => `<label class="${k === 'announcement' || k === 'sms_incoming_words' ? 'full' : ''}"><span>${l}</span><input name="${k}" value="${esc(s[k])}"></label>`).join('')}
       <div><button class="b pri">Kaydi</button></div></form></div>
