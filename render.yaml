@@ -2,10 +2,13 @@
 # On Render: New → Blueprint → connect this repo. Render reads this file,
 # then asks you for ADMIN_PHONE and ADMIN_PASSWORD (kept secret).
 #
-# The "starter" plan does not spin down on inactivity, and the attached disk
-# keeps the SQLite database (balances, transactions) across restarts and
-# deploys. DB_FILE points at the disk mount. Paid instances also get static
-# outbound IPs (see the service's Connections tab) that 1xBet can whitelist.
+# The "starter" plan does not spin down on inactivity, so the public URL stays
+# reachable. Paid instances also get static outbound IPs (see the service's
+# Connections tab) that 1xBet can whitelist.
+#
+# A persistent disk (to keep the SQLite database across deploys) must be added
+# AFTER the plan is on starter — Render refuses to attach a disk while the
+# service is still on the free plan. Add it once this sync is live.
 services:
   - type: web
     name: sarif-wallet
@@ -15,17 +18,11 @@ services:
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/config
-    disk:
-      name: data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: "22"
       - key: TRUST_PROXY
         value: "1"
-      - key: DB_FILE
-        value: /var/data/app.db
       - key: ADMIN_PHONE
         sync: false
       - key: ADMIN_PASSWORD
