@@ -65,10 +65,13 @@ function client(cfg, { timeoutMs = 20000 } = {}) {
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
-    if (res.status >= 500) throw new UnknownOutcome(`1xBet API ${res.status}`);
-    if (res.status === 401) throw new Refused('1xBet: saxiixa (sign) waa khalad (401)');
-    if (res.status === 403) throw new Refused('1xBet: confirm waa khalad (403)');
-    if (!res.ok) throw new Refused(`1xBet API ${res.status}${data?.message ? ': ' + data.message : ''}`);
+    // Keep what the API said: it is the only clue when a request is refused.
+    const said = (data && (data.message || data.Message || data.error || data.title)) || text.replace(/\s+/g, ' ').slice(0, 160);
+    const tail = said ? ` — 1xBet: "${said}"` : '';
+    if (res.status >= 500) throw new UnknownOutcome(`1xBet API ${res.status}${tail}`);
+    if (res.status === 401) throw new Refused(`1xBet: saxiixa (sign) waa khalad (401)${tail}`);
+    if (res.status === 403) throw new Refused(`1xBet: confirm waa khalad ama IP-ga lama oggola (403)${tail}`);
+    if (!res.ok) throw new Refused(`1xBet API ${res.status}${tail}`);
     return data ?? {};
   }
 
