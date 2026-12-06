@@ -536,7 +536,7 @@ function createApp({ dbFile = path.join(__dirname, '..', 'data', 'app.db'), admi
     const v = methodValues(req.body);
     if (!v.name) fail(400, 'Magaca geli.');
     const code = str(req.body.code || v.name, 30).toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (!code || db.prepare('SELECT 1 FROM methods WHERE code = ?').get(code)) fail(409, 'Code-kan horay ayuu u jiray.');
+    if (!code || db.prepare('SELECT 1 FROM methods WHERE code = ?').get(code)) fail(409, 'Habkan horay ayuu u jiraa. Xir foomkan, kadib liiska ka riix habka si aad wax uga beddesho.');
     const cols = ['code', ...Object.keys(v)];
     const r = db.prepare(`INSERT INTO methods (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(code, ...Object.values(v));
     return publicMethod(db.prepare('SELECT * FROM methods WHERE id = ?').get(r.lastInsertRowid));

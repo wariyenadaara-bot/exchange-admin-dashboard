@@ -303,9 +303,10 @@
   async function methods() {
     const rows = await api('/admin/methods');
     $('#main').innerHTML = `<h2>Hababka lacagta</h2>
-      <div class="toolbar"><button class="b pri" id="add">+ Ku dar hab cusub</button></div>
+      <p style="color:var(--muted);margin-top:-8px">Riix habka aad rabto inaad wax ka beddesho.</p>
+      <div class="toolbar"><button class="b" id="add">+ Ku dar hab cusub</button></div>
       <div class="panel" id="mt"><table><thead><tr><th>Habka</th><th>Nooc</th><th>Lambarkayaga</th><th class="num">Khidmad dhig/bix</th><th class="num">Min / Max</th><th>Dhigasho</th><th>La bixid</th><th></th></tr></thead><tbody>
-      ${rows.map((m) => `<tr><td>${mtag(m)}</td><td>${m.kind === 'mobile' ? 'Mobile money' : 'Sharad'}${m.auto ? ' <span class="tag active">⚡ toos</span>' : ''}</td><td class="mono">${esc(m.account_number) || '<span style="color:var(--red)">lama gelin</span>'}</td>
+      ${rows.map((m) => `<tr data-edit="${m.id}" style="cursor:pointer"><td>${mtag(m)}</td><td>${m.kind === 'mobile' ? 'Mobile money' : 'Sharad'}${m.auto ? ' <span class="tag active">⚡ toos</span>' : ''}</td><td class="mono">${esc(m.account_number) || '<span style="color:var(--red)">lama gelin</span>'}</td>
         <td class="num">${m.deposit_fee_pct}% / ${m.withdraw_fee_pct}%</td><td class="num">${money(m.min_amount)} / ${money(m.max_amount)}</td>
         <td><span class="tag ${m.deposit_enabled ? 'active' : 'blocked'}">${m.deposit_enabled ? 'Furan' : 'Xiran'}</span></td>
         <td><span class="tag ${m.withdraw_enabled ? 'active' : 'blocked'}">${m.withdraw_enabled ? 'Furan' : 'Xiran'}</span></td>
