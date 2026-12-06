@@ -1,0 +1,26 @@
+# Render Blueprint — deploys the wallet app on Render's free tier.
+# On Render: New → Blueprint → connect this repo. Render reads this file,
+# then asks you for ADMIN_PHONE and ADMIN_PASSWORD (kept secret).
+#
+# NOTE: the free tier has no persistent disk, so the database resets when the
+# service restarts or redeploys. Use it for a demo / testing only, not for real
+# money. Move to a paid VPS (with a disk and a fixed IP) before going live and
+# before enabling 1xBet.
+services:
+  - type: web
+    name: sarif-wallet
+    runtime: node
+    plan: free
+    branch: claude/maxaad-ku-aragty-github-ntphrg
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/config
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ADMIN_PHONE
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
