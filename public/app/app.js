@@ -322,7 +322,7 @@
         clearInterval(watchT);
         await loadAll(); render();
         w.innerHTML = t.status === 'completed'
-          ? `<div class="okmark">✓</div><b>Lacagta waa la helay!</b><p>${money(t.net, 2)} ayaa lagugu shubay. ${t.note ? esc(t.note) : ''}</p>`
+          ? `<div class="okmark">✓</div><b>🎉 Hambalyo! Lacagta waan xaqiijinnay</b><p>${money(t.net, 2)} ayaa lagugu daray — eeg haraagaaga.</p>`
           : `<div class="okmark bad">✕</div><b>Codsiga waa la diiday</b><p>${esc(t.note)}</p>`;
       } catch { /* keep waiting */ }
     }, 2000);
@@ -330,7 +330,7 @@
 
   function sheetTx(t, fresh = false) {
     openSheet(fresh ? (t.status === 'pending' ? 'Codsiga waa la gudbiyay ✓' : TYPE[t.type]) : 'Faahfaahinta', `
-      ${fresh ? (t.status === 'completed' ? '<div class="okmark">✓</div><p style="margin:0 0 14px;text-align:center;font-weight:700">Waa la dhammeeyay!</p>'
+      ${fresh ? (t.status === 'completed' ? '<div class="okmark">✓</div><p style="margin:0 0 14px;text-align:center;font-weight:700">🎉 Hambalyo! Lacagta waan xaqiijinnay — eeg haraagaaga.</p>'
         : t.status === 'rejected' ? `<div class="okmark bad">✕</div><p style="margin:0 0 14px;text-align:center;font-weight:700">${esc(t.note || 'Waa la diiday')}</p>`
         : '<p style="margin:0 0 14px;color:var(--muted)">Codsigaaga waa la helay. Waxaa lagu ansixin doonaa dhawaan — ogeysiis ayaad heli doontaa.</p>') : ''}
       <div class="paybox"><div class="kv">
