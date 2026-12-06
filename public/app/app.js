@@ -237,7 +237,9 @@
             : `Geli ID-ga ${esc(m.name)} iyo lacagta. Isla markiiba ayay akoonkaaga ${esc(m.name)} ku dhacaysaa.<br>Haraaga: <b>${money(state.me.balance, 2)}</b>`}</p>
           ${m.instructions ? `<p>${esc(m.instructions)}</p>` : ''}</div>`
       : isDep && m.auto ? `<div class="paybox"><small style="color:var(--green);font-weight:800">⚡ SI TOOS AH</small>
-          <p style="margin-top:4px">1. Geli lacagta iyo lambarka aad ka dirayso, kadib gudbi.<br>2. Lacagta u dir lambarkayaga.<br>3. Isla markiiba ayaa laguugu shubayaa — sug daqiiqad.</p></div>`
+          <p style="margin-top:4px">1. Geli lacagta iyo lambarka aad ka dirayso, kadib gudbi.<br>2. Lacagta u dir lambarkan hoose.<br>3. Isla markiiba ayaa laguugu shubayaa — sug daqiiqad.</p>
+          <small style="color:var(--muted);font-weight:700">U DIR LACAGTA:</small>
+          <div class="num"><span>${esc(m.account_number || '— (admin-ka ha geliyo)')}</span>${m.account_number ? `<button class="x" id="cp" aria-label="Koobiyee">${ICON.copy}</button>` : ''}</div></div>`
       : isDep ? `<div class="paybox"><small style="color:var(--muted);font-weight:700">U DIR LACAGTA:</small>
           <div class="num"><span>${esc(m.account_number || '— (admin-ka ha geliyo)')}</span>${m.account_number ? `<button class="x" id="cp" aria-label="Koobiyee">${ICON.copy}</button>` : ''}</div>
           <p>${esc(m.instructions)}</p></div>`
